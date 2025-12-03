@@ -1,0 +1,1039 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, 
+  LineChart, Line, PieChart, Pie, Cell 
+} from 'recharts';
+import { 
+  Upload, FileText, Filter, DollarSign, TrendingUp, 
+  Activity, PieChart as PieIcon, ArrowUpRight, ArrowDownRight, AlertCircle, 
+  XCircle, Database, Table, Calculator, Calendar, Layers, FileSpreadsheet, 
+  Trash2, AlertTriangle, CheckCircle 
+} from 'lucide-react';
+
+// --- Utilitários ---
+
+// Função Robusta para dividir CSV respeitando aspas (evita quebra em ; dentro de texto)
+const splitCSV = (str, delimiter = ';') => {
+    const result = [];
+    let current = '';
+    let inQuote = false;
+    if (!str) return [];
+    
+    for (let i = 0; i < str.length; i++) {
+        const char = str[i];
+        if (char === '"') {
+            inQuote = !inQuote;
+        } else if (char === delimiter && !inQuote) {
+            result.push(current);
+            current = '';
+            continue;
+        } else {
+            current += char;
+        }
+    }
+    result.push(current);
+    return result;
+};
+
+const formatCurrency = (value) => {
+  return new Intl.NumberFormat('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(value);
+};
+
+const parseCurrency = (valueStr) => {
+  if (typeof valueStr === 'number') return valueStr;
+  if (!valueStr) return 0;
+  // Remove R$, espaços, pontos de milhar e troca vírgula por ponto
+  const cleanStr = valueStr.toString()
+    .replace(/R\$/g, '')
+    .replace(/\s/g, '')
+    .replace(/\./g, '')
+    .replace(',', '.');
+  const parsed = parseFloat(cleanStr);
+  return isNaN(parsed) ? 0 : parsed;
+};
+
+const normalizePeriod = (mes, ano) => {
+  const monthMap = {
+    '1': 'jan', '01': 'jan', 'jan': 'jan', 'janeiro': 'jan',
+    '2': 'fev', '02': 'fev', 'fev': 'fev', 'fevereiro': 'fev',
+    '3': 'mar', '03': 'mar', 'mar': 'mar', 'março': 'mar',
+    '4': 'abr', '04': 'abr', 'abr': 'abr', 'abril': 'abr',
+    '5': 'mai', '05': 'mai', 'mai': 'mai', 'maio': 'mai',
+    '6': 'jun', '06': 'jun', 'jun': 'jun', 'junho': 'jun',
+    '7': 'jul', '07': 'jul', 'jul': 'jul', 'julho': 'jul',
+    '8': 'ago', '08': 'ago', 'ago': 'ago', 'agosto': 'ago',
+    '9': 'set', '09': 'set', 'set': 'set', 'setembro': 'set',
+    '10': 'out', 'out': 'out', 'outubro': 'out',
+    '11': 'nov', 'nov': 'nov', 'novembro': 'nov',
+    '12': 'dez', 'dez': 'dez', 'dezembro': 'dez'
+  };
+
+  let m = mes ? mes.toString().toLowerCase().trim() : '';
+  let y = ano ? ano.toString().trim() : '';
+
+  if (m.length > 3 && !y) {
+     const match = m.match(/([a-z]+)[-/_ ]?(\d{2,4})/);
+     if (match) {
+        m = match[1];
+        y = match[2];
+     }
+  }
+
+  const cleanMonth = Object.keys(monthMap).find(k => m.startsWith(k)) ? monthMap[Object.keys(monthMap).find(k => m.startsWith(k))] : m;
+  // Se ano não vier, assume 25 (2025)
+  const cleanYear = (y && y.length === 4) ? y.slice(2) : (y || '25'); 
+
+  return `${cleanMonth}-${cleanYear}`;
+};
+
+const getMonthSortValue = (periodStr) => {
+  if (!periodStr) return 0;
+  const parts = periodStr.split('-');
+  if (parts.length !== 2) return 0;
+  const m = parts[0];
+  const y = parseInt(parts[1]);
+  const monthOrder = { 'jan': 1, 'fev': 2, 'mar': 3, 'abr': 4, 'mai': 5, 'jun': 6, 'jul': 7, 'ago': 8, 'set': 9, 'out': 10, 'nov': 11, 'dez': 12 };
+  return (y * 100) + (monthOrder[m] || 0);
+};
+
+const isValidTextFilter = (text) => {
+    if (!text) return false;
+    const str = String(text).trim();
+    if (str.length < 2) return false; 
+    if (['nan', 'undefined', 'null', '0', '-', 'total', 'soma de total'].includes(str.toLowerCase())) return false;
+    if (!/[a-zA-Z]/.test(str)) return false;
+    return true;
+};
+
+// Cores
+const COLORS = {
+  Budget: '#3b82f6', 
+  Real: '#10b981',   
+  Forecast: '#f59e0b', 
+  Saldo: '#6366f1',   
+  Negative: '#ef4444', 
+  SAP: '#059669', 
+  Software: '#8b5cf6' 
+};
+
+// Dados Mockados
+const INITIAL_DATA = [
+  { id: 1, category: 'Budget', source: 'Budget', periodo: 'jan-25', grupo: '(-) G&A', subgrupo: 'General Costs', linha: 'Serviços', centro: 'Financeiro', vp: 'Financeiro', conta: 'Serviços Terceiros', valor: 20000 },
+  { id: 2, category: 'Budget', source: 'Software', periodo: 'jan-25', grupo: '(-) G&A', subgrupo: 'Software', linha: 'Licenças', centro: 'TI', vp: 'Tecnologia', conta: 'Licença Zoom', valor: 2000 },
+  { id: 3, category: 'Realizado', source: 'Real', periodo: 'jan-25', grupo: '(-) G&A', subgrupo: 'General Costs', linha: 'Serviços', centro: 'Financeiro', vp: 'Financeiro', conta: 'Serviços Terceiros', valor: 15000 },
+  { id: 4, category: 'Realizado', source: 'SAP', periodo: 'jan-25', grupo: '(-) G&A', subgrupo: 'Viagens', linha: 'Aéreo', centro: 'Financeiro', vp: 'Financeiro', conta: 'Passagens', valor: 3000 },
+  { id: 5, category: 'Forecast', source: 'Forecast', periodo: 'fev-25', grupo: '(-) Sales & Marketing', subgrupo: 'Media', linha: 'Online', centro: 'Mkt', vp: 'Growth', conta: 'Google Ads', valor: 30000 },
+  { id: 6, category: 'Budget', source: 'Budget', periodo: 'fev-25', grupo: '(-) Sales & Marketing', subgrupo: 'Media', linha: 'Online', centro: 'Mkt', vp: 'Growth', conta: 'Google Ads', valor: 28000 },
+];
+
+export default function OrcamentoDashboard() {
+  const [rawData, setRawData] = useState(INITIAL_DATA);
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  
+  // Filtros
+  const [selectedVP, setSelectedVP] = useState('Todos');
+  const [selectedGroup, setSelectedGroup] = useState('Todos');
+  const [selectedSubgroup, setSelectedSubgroup] = useState('Todos'); 
+  const [selectedLine, setSelectedLine] = useState('Todos'); 
+  const [selectedGerencia, setSelectedGerencia] = useState('Todos');
+  const [selectedCC, setSelectedCC] = useState('Todos');
+  const [selectedMonth, setSelectedMonth] = useState('Todos');
+  const [selectedAccount, setSelectedAccount] = useState('Todos');
+
+  const [pivotMetric, setPivotMetric] = useState('Realizado'); 
+
+  // --- Processamento de CSV (Upload) ---
+  const handleFileUpload = (event, type) => {
+    const file = event.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const text = e.target.result;
+      
+      let lines = [];
+      
+      // 1. Normalização de linhas (Stitching) para aspas quebradas
+      if (type === 'Software') {
+          const rawLines = text.split('\n');
+          let currentLine = '';
+          
+          rawLines.forEach(line => {
+              const cleanLine = line.replace('\r', '');
+              if (currentLine) {
+                  currentLine += '\n' + cleanLine; 
+              } else {
+                  currentLine = cleanLine;
+              }
+              const quoteCount = (currentLine.match(/"/g) || []).length;
+              if (quoteCount % 2 === 0) {
+                  lines.push(currentLine);
+                  currentLine = ''; 
+              }
+          });
+      } else {
+          lines = text.split('\n').map(l => l.replace('\r', ''));
+      }
+      
+      let headers = lines[0].split(';'); 
+      let dataStartIndex = 1;
+
+      if (type === 'Software') {
+          // Remove aspas do cabeçalho
+          headers = lines[0].replace(/"/g, '').split(';'); 
+      }
+      
+      const newEntries = lines.slice(dataStartIndex).map((line, index) => {
+        if (!line.trim()) return null;
+        
+        const lowerLine = line.toLowerCase();
+        if (lowerLine.includes('status;período') || lowerLine.includes('num_pedido;num_linha') || lowerLine.includes('software;cod. cc')) return null;
+        if (lowerLine.includes('status;periodo')) return null;
+
+        const values = splitCSV(line, ';');
+        const cleanValues = values.map(v => v.replace(/^"|"$/g, '')); // Remove aspas dos valores
+        
+        if (cleanValues.length < 4) return null;
+
+        const getVal = (headerName) => {
+          const idx = headers.findIndex(h => h && h.toLowerCase().trim().includes(headerName.toLowerCase()));
+          return idx > -1 ? cleanValues[idx]?.trim() : '';
+        };
+
+        let entry = {
+            id: `${type}-${index}-${Date.now()}`,
+            source: type,      
+            category: '',      
+            periodo: '',
+            grupo: '',
+            subgrupo: '',
+            linha: '',
+            centro: '',
+            gerencia: '',
+            vp: '',
+            conta: '',
+            valor: 0
+        };
+
+        if (type === 'SAP') {
+            const ano = getVal('Ano_Orcamento');
+            const status = getVal('Status_Orcamento') || '';
+            const statusLower = status.toLowerCase().trim();
+
+            if (ano !== '2025') return null;
+            if (statusLower.includes('cancelado')) return null;
+
+            if (statusLower === 'totalmente realizado' || statusLower.includes('fechado manual')) {
+                const mes = getVal('Mes_Orcamento');
+                entry.periodo = normalizePeriod(mes, ano);
+                entry.category = 'Realizado';
+                entry.valor = parseCurrency(getVal('Vlr_Realizado_Nota_R$') || getVal('Vlr_Total_Pedido_R$'));
+            } else if (statusLower.includes('em aberto (comprometido)')) {
+                entry.periodo = 'dez-25';
+                entry.category = 'Forecast';
+                entry.valor = parseCurrency(getVal('Vlr_Saldo_Comprometido_R$') || getVal('Vlr_Total_Pedido_R$'));
+            } else {
+                return null;
+            }
+
+            entry.source = 'SAP';
+            entry.conta = getVal('Nome_Conta_Contabil') || getVal('Descricao_Material_Servico');
+            entry.centro = getVal('Centro_Custo'); 
+            entry.grupo = 'SAP N/A';
+            entry.subgrupo = '-';
+            entry.linha = '-';
+            entry.gerencia = 'SAP N/A';
+
+        } else if (type === 'Software') {
+            const status = getVal('Status');
+            const statusLower = status ? status.toLowerCase().trim() : '';
+            
+            // Regras Software
+            if (statusLower.includes('budget')) {
+                entry.category = 'Budget';
+            } else if (statusLower.includes('fct') || statusLower.includes('fcst') || statusLower.includes('forecast')) {
+                entry.category = 'Forecast';
+            } else if (statusLower.includes('real')) {
+                entry.category = 'Realizado';
+            } else {
+                // Default caso não encontre
+                entry.category = 'Realizado';
+            }
+
+            entry.source = 'Software';
+            entry.periodo = normalizePeriod(getVal('Mês'), '2025'); 
+            entry.grupo = getVal('Aloca') || getVal('Alocação');
+            entry.subgrupo = '-';
+            entry.linha = '-';
+            entry.gerencia = getVal('Genrencia') || getVal('Gerencia') || getVal('Nome Gerencial');
+            entry.vp = getVal('VP');
+            entry.conta = getVal('Software');
+            entry.valor = parseCurrency(getVal('R$'));
+            // Coluna 'Contabildiade' da base Software é o Centro de Custo
+            entry.centro = getVal('Contabildiade') || getVal('Centro de custo') || getVal('Cod. CC');
+
+        } else {
+            const rawPeriod = getVal('Período') || getVal('Periodo') || getVal('Mes');
+            if (!rawPeriod) return null; 
+            
+            if (type === 'Real') entry.category = 'Realizado';
+            else if (type === 'Budget') entry.category = 'Budget';
+            else if (type === 'Forecast') entry.category = 'Forecast';
+            
+            entry.source = type;
+            entry.periodo = normalizePeriod(rawPeriod, '');
+            entry.grupo = getVal('Grupo P&L');
+            entry.subgrupo = getVal('Subgrupo P&L');
+            entry.linha = getVal('Linha P&L');
+            entry.centro = getVal('Centro de custo') || getVal('Centro Custo');
+            entry.gerencia = getVal('Gerencia Ajustada') || getVal('CC Gerencial') || getVal('Gerencia');
+            entry.vp = getVal('Vice-Presidência') || getVal('Vice-Presidencia') || getVal('VP');
+            entry.conta = getVal('Nome conta') || getVal('Conta Contabil') || getVal('Descrição');
+            entry.valor = parseCurrency(getVal('Valor Contábil'));
+        }
+
+        if (!isValidTextFilter(entry.vp)) entry.vp = 'N/A';
+        if (!isValidTextFilter(entry.grupo)) entry.grupo = 'N/A';
+        if (!isValidTextFilter(entry.subgrupo)) entry.subgrupo = '-';
+        if (!isValidTextFilter(entry.linha)) entry.linha = '-';
+        if (!isValidTextFilter(entry.gerencia)) entry.gerencia = 'N/A';
+        if (!isValidTextFilter(entry.centro)) entry.centro = 'N/A';
+
+        return entry;
+      }).filter(Boolean);
+
+      setRawData(prev => {
+        const isMockStillThere = prev.length === INITIAL_DATA.length && prev[0].id === 1;
+        const prevClean = isMockStillThere ? [] : prev.filter(d => {
+            if (type === 'SAP') return d.source !== 'SAP';
+            if (type === 'Software') return d.source !== 'Software';
+            return d.source !== type;
+        });
+        return [...prevClean, ...newEntries];
+      });
+    };
+    reader.readAsText(file);
+  };
+
+  const clearFilters = () => {
+    setSelectedVP('Todos');
+    setSelectedGroup('Todos');
+    setSelectedSubgroup('Todos');
+    setSelectedLine('Todos');
+    setSelectedGerencia('Todos');
+    setSelectedCC('Todos');
+    setSelectedMonth('Todos');
+    setSelectedAccount('Todos');
+  };
+
+  const handleClearClick = () => setShowClearConfirm(true);
+
+  const executeClearData = () => {
+    setRawData([]); 
+    clearFilters(); 
+    setShowClearConfirm(false);
+  };
+
+  const uniqueVPs = useMemo(() => ['Todos', ...new Set(rawData.map(d => d.vp).filter(isValidTextFilter))].sort(), [rawData]);
+  const uniqueGroups = useMemo(() => ['Todos', ...new Set(rawData.map(d => d.grupo).filter(isValidTextFilter))].sort(), [rawData]);
+  const uniqueSubgroups = useMemo(() => ['Todos', ...new Set(rawData.map(d => d.subgrupo).filter(isValidTextFilter))].sort(), [rawData]);
+  const uniqueLines = useMemo(() => ['Todos', ...new Set(rawData.map(d => d.linha).filter(isValidTextFilter))].sort(), [rawData]);
+  const uniqueGerencias = useMemo(() => ['Todos', ...new Set(rawData.map(d => d.gerencia).filter(isValidTextFilter))].sort(), [rawData]);
+  const uniqueCCs = useMemo(() => ['Todos', ...new Set(rawData.map(d => d.centro).filter(isValidTextFilter))].sort(), [rawData]);
+  const uniqueMonths = useMemo(() => ['Todos', ...new Set(rawData.map(d => d.periodo).filter(p => p && p.length > 3))].sort((a,b) => getMonthSortValue(a) - getMonthSortValue(b)), [rawData]);
+  const uniqueAccounts = useMemo(() => ['Todos', ...new Set(rawData.map(d => d.conta).filter(isValidTextFilter))].sort(), [rawData]);
+
+  const filteredData = useMemo(() => {
+    return rawData.filter(item => {
+      const matchVP = selectedVP === 'Todos' || item.vp === selectedVP;
+      const matchGroup = selectedGroup === 'Todos' || item.grupo === selectedGroup;
+      const matchSubgroup = selectedSubgroup === 'Todos' || item.subgrupo === selectedSubgroup;
+      const matchLine = selectedLine === 'Todos' || item.linha === selectedLine;
+      const matchGerencia = selectedGerencia === 'Todos' || item.gerencia === selectedGerencia;
+      const matchCC = selectedCC === 'Todos' || item.centro === selectedCC;
+      const matchMonth = selectedMonth === 'Todos' || item.periodo === selectedMonth;
+      const matchAccount = selectedAccount === 'Todos' || item.conta === selectedAccount;
+      return matchVP && matchGroup && matchSubgroup && matchLine && matchGerencia && matchCC && matchMonth && matchAccount;
+    });
+  }, [rawData, selectedVP, selectedGroup, selectedSubgroup, selectedLine, selectedGerencia, selectedCC, selectedMonth, selectedAccount]);
+
+  const kpiData = useMemo(() => {
+    const budget = filteredData.filter(d => d.category === 'Budget').reduce((acc, curr) => acc + curr.valor, 0);
+    const real = filteredData.filter(d => d.category === 'Realizado').reduce((acc, curr) => acc + curr.valor, 0);
+    const forecast = filteredData.filter(d => d.category === 'Forecast').reduce((acc, curr) => acc + curr.valor, 0);
+    const totalPrevisto = real + forecast;
+    const saldo = budget - real; 
+    const saldoPrevisto = budget - totalPrevisto;
+
+    return { budget, real, forecast, saldo, totalPrevisto, saldoPrevisto };
+  }, [filteredData]);
+
+  const monthlyData = useMemo(() => {
+    const months = selectedMonth !== 'Todos' ? [selectedMonth] : [...new Set(filteredData.map(d => d.periodo))].sort((a,b) => getMonthSortValue(a) - getMonthSortValue(b));
+    return months.map(m => {
+      const items = filteredData.filter(d => d.periodo === m);
+      const budget = items.filter(d => d.category === 'Budget').reduce((acc, c) => acc + c.valor, 0);
+      const real = items.filter(d => d.category === 'Realizado').reduce((acc, c) => acc + c.valor, 0);
+      const forecast = items.filter(d => d.category === 'Forecast').reduce((acc, c) => acc + c.valor, 0);
+      
+      return {
+        name: m,
+        Budget: budget,
+        Real: real,
+        Forecast: forecast,
+        Saldo: budget - (real || forecast) 
+      };
+    });
+  }, [filteredData, selectedMonth]);
+
+  const groupChartData = useMemo(() => {
+    const groups = [...new Set(filteredData.map(d => d.grupo))];
+    return groups.map(g => {
+      const items = filteredData.filter(d => d.grupo === g);
+      const budget = items.filter(d => d.category === 'Budget').reduce((acc, c) => acc + c.valor, 0);
+      const real = items.filter(d => d.category === 'Realizado').reduce((acc, c) => acc + c.valor, 0);
+      return { name: g || 'Outros', Budget: budget, Real: real };
+    }).sort((a, b) => b.Budget - a.Budget).slice(0, 15);
+  }, [filteredData]);
+
+  const pivotTableDataV2 = useMemo(() => {
+    const allMonths = [...new Set(filteredData.map(d => d.periodo))].sort((a,b) => getMonthSortValue(a) - getMonthSortValue(b));
+    const grouped = {};
+    
+    filteredData.forEach(d => {
+       const key = `${d.grupo}||${d.subgrupo}`; 
+       if (!grouped[key]) {
+           grouped[key] = {
+               grupo: d.grupo,
+               subgrupo: d.subgrupo,
+               months: allMonths.reduce((acc, m) => ({...acc, [m]: {b:0, r:0, f:0}}), {})
+           };
+       }
+       if (d.category === 'Budget') grouped[key].months[d.periodo].b += d.valor;
+       if (d.category === 'Realizado') grouped[key].months[d.periodo].r += d.valor;
+       if (d.category === 'Forecast') grouped[key].months[d.periodo].f += d.valor;
+    });
+
+    const rows = Object.values(grouped).map(row => {
+        const processedMonths = {};
+        let rowTotal = 0;
+        allMonths.forEach(m => {
+            const { b, r, f } = row.months[m];
+            let val = 0;
+            if (pivotMetric === 'Realizado') val = r;
+            else if (pivotMetric === 'Budget') val = b;
+            else if (pivotMetric === 'Forecast') val = f;
+            else if (pivotMetric === 'Saldo') {
+                const hasReal = Math.abs(r) > 0.01;
+                const hasForecast = Math.abs(f) > 0.01;
+                if (hasReal) val = b - r; else if (hasForecast) val = b - f; else val = b; 
+            }
+            processedMonths[m] = val;
+            rowTotal += val;
+        });
+        return { grupo: row.grupo, subgrupo: row.subgrupo, months: processedMonths, total: rowTotal };
+    })
+    .filter(r => Math.abs(r.total) > 0.01 || Object.values(r.months).some(v => Math.abs(v) > 0.01))
+    .sort((a,b) => a.grupo.localeCompare(b.grupo));
+
+    const totals = {};
+    allMonths.forEach(m => totals[m] = 0);
+    let grandTotal = 0;
+    rows.forEach(row => {
+        allMonths.forEach(m => totals[m] += row.months[m]);
+        grandTotal += row.total;
+    });
+    return { columns: allMonths, rows: rows, totals: totals, grandTotal: grandTotal };
+  }, [filteredData, pivotMetric]);
+
+  const accountPivotData = useMemo(() => {
+    const allMonths = [...new Set(filteredData.map(d => d.periodo))].sort((a,b) => getMonthSortValue(a) - getMonthSortValue(b));
+    const grouped = {};
+    filteredData.forEach(d => {
+       const key = d.conta && d.conta.trim() !== '' ? d.conta : 'Sem Descrição'; 
+       if (!grouped[key]) {
+           grouped[key] = {
+               conta: key,
+               months: allMonths.reduce((acc, m) => ({...acc, [m]: {b:0, r:0, f:0}}), {})
+           };
+       }
+       if (d.category === 'Budget') grouped[key].months[d.periodo].b += d.valor;
+       if (d.category === 'Realizado') grouped[key].months[d.periodo].r += d.valor;
+       if (d.category === 'Forecast') grouped[key].months[d.periodo].f += d.valor;
+    });
+    const rows = Object.values(grouped).map(row => {
+        const processedMonths = {};
+        let rowTotal = 0;
+        allMonths.forEach(m => {
+            const { b, r, f } = row.months[m];
+            let val = 0;
+            if (pivotMetric === 'Realizado') val = r; else if (pivotMetric === 'Budget') val = b; else if (pivotMetric === 'Forecast') val = f;
+            else if (pivotMetric === 'Saldo') {
+                const hasReal = Math.abs(r) > 0.01; const hasForecast = Math.abs(f) > 0.01;
+                if (hasReal) val = b - r; else if (hasForecast) val = b - f; else val = b; 
+            }
+            processedMonths[m] = val;
+            rowTotal += val;
+        });
+        return { conta: row.conta, months: processedMonths, total: rowTotal };
+    })
+    .filter(r => Math.abs(r.total) > 0.01 || Object.values(r.months).some(v => Math.abs(v) > 0.01))
+    .sort((a,b) => a.conta.localeCompare(b.conta));
+    const totals = {};
+    allMonths.forEach(m => totals[m] = 0);
+    let grandTotal = 0;
+    rows.forEach(row => {
+        allMonths.forEach(m => totals[m] += row.months[m]);
+        grandTotal += row.total;
+    });
+    return { columns: allMonths, rows: rows, totals: totals, grandTotal: grandTotal };
+  }, [filteredData, pivotMetric]);
+
+  const getPivotColor = (val) => {
+      if (pivotMetric !== 'Saldo') return 'text-slate-600';
+      return val >= 0 ? 'text-emerald-600 font-bold' : 'text-red-600 font-bold';
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 text-slate-800 font-sans pb-10 relative">
+      {/* Modal de Confirmação */}
+      {showClearConfirm && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+           <div className="bg-white rounded-lg p-6 shadow-xl max-w-sm w-full border border-gray-100">
+              <div className="flex items-center gap-3 mb-4 text-red-600">
+                 <AlertTriangle className="w-6 h-6" />
+                 <h3 className="text-lg font-bold">Zerar Dados?</h3>
+              </div>
+              <p className="text-sm text-gray-600 mb-6">
+                 Isso removerá todas as informações carregadas, incluindo Budget, Realizado e Forecast. <br/><br/>
+                 Essa ação não pode ser desfeita. Deseja continuar?
+              </p>
+              <div className="flex justify-end gap-3">
+                 <button 
+                    onClick={() => setShowClearConfirm(false)}
+                    className="px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
+                 >
+                    Cancelar
+                 </button>
+                 <button 
+                    onClick={executeClearData}
+                    className="px-4 py-2 text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg shadow-sm transition-colors flex items-center gap-2"
+                 >
+                    <Trash2 className="w-4 h-4" /> Sim, Zerar Tudo
+                 </button>
+              </div>
+           </div>
+        </div>
+      )}
+
+      {/* Header */}
+      <header className="bg-white border-b border-gray-200 px-6 py-4 flex justify-between items-center sticky top-0 z-20 shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="bg-blue-600 p-2 rounded-lg">
+            <Activity className="text-white w-6 h-6" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold text-slate-900">Análise Orçamentária Consolidada</h1>
+            <p className="text-xs text-slate-500">Unificação: SAP + Software + Planilhas Financeiras</p>
+          </div>
+        </div>
+        
+        <div className="flex items-center gap-4">
+          <div className="flex bg-gray-100 rounded-lg p-1">
+            <button 
+              onClick={() => setActiveTab('dashboard')}
+              className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${activeTab === 'dashboard' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+            >
+              Dashboard
+            </button>
+            <button 
+              onClick={() => setActiveTab('data')}
+              className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${activeTab === 'data' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+            >
+              Base Analítica
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="px-6 py-6 max-w-[1600px] mx-auto space-y-6">
+        
+        {/* Painel de Upload e Filtros */}
+        <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-200 flex flex-col gap-4">
+          <div className="flex justify-between items-center border-b pb-2 mb-2">
+             <div className="flex items-center gap-2 text-slate-700 font-semibold">
+                <Database className="w-5 h-5 text-blue-600" />
+                Carregamento e Filtros
+             </div>
+             
+             {/* Área de Botões de Ação */}
+             <div className="flex items-center gap-2">
+                 <button onClick={handleClearClick} className="text-xs text-red-600 hover:text-red-800 flex items-center gap-1 font-medium bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded transition-colors border border-red-100">
+                    <Trash2 className="w-3 h-3" /> Zerar Dados
+                 </button>
+                 <button onClick={clearFilters} className="text-xs text-slate-500 hover:text-slate-700 flex items-center gap-1 font-medium bg-slate-50 hover:bg-slate-100 px-3 py-1.5 rounded transition-colors border border-slate-100">
+                    <XCircle className="w-3 h-3" /> Limpar Filtros
+                 </button>
+             </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-6 gap-6">
+             {/* Upload Section */}
+             <div className="col-span-1 md:col-span-2 flex flex-col gap-3 border-r pr-6 border-gray-100">
+                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Passo 1: Carregar Dados</span>
+                <div className="space-y-2">
+                    <div className="flex flex-col gap-1">
+                        <span className="text-xs font-medium text-emerald-700">Gastos / Realizado</span>
+                        <div className="flex gap-2">
+                            <UploadButton label="Real.csv" color="emerald" onChange={(e) => handleFileUpload(e, 'Real')} icon={<Upload className="w-3 h-3" />} />
+                            <UploadButton label="Relatório SAP" color="emerald" onChange={(e) => handleFileUpload(e, 'SAP')} icon={<Upload className="w-3 h-3" />} />
+                        </div>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                        <span className="text-xs font-medium text-blue-700">Orçamento / Budget</span>
+                        <div className="flex gap-2">
+                            <UploadButton label="Budget.csv" color="blue" onChange={(e) => handleFileUpload(e, 'Budget')} icon={<Upload className="w-3 h-3" />} />
+                            <UploadButton label="Base Software" color="purple" onChange={(e) => handleFileUpload(e, 'Software')} icon={<Upload className="w-3 h-3" />} />
+                        </div>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                        <span className="text-xs font-medium text-amber-700">Previsão / Forecast</span>
+                         <UploadButton label="Forecast.csv" color="amber" onChange={(e) => handleFileUpload(e, 'Forecast')} icon={<Upload className="w-3 h-3" />} />
+                    </div>
+                </div>
+             </div>
+
+             {/* Filter Section */}
+             <div className="col-span-1 md:col-span-4 flex flex-col gap-3">
+                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Passo 2: Filtrar Visualização</span>
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                    <FilterSelect label="VP" value={selectedVP} onChange={setSelectedVP} options={uniqueVPs} />
+                    <FilterSelect label="Grupo P&L" value={selectedGroup} onChange={setSelectedGroup} options={uniqueGroups} />
+                    <FilterSelect label="Subgrupo" value={selectedSubgroup} onChange={setSelectedSubgroup} options={uniqueSubgroups} />
+                    <FilterSelect label="Linha P&L" value={selectedLine} onChange={setSelectedLine} options={uniqueLines} />
+                    <FilterSelect label="Gerência" value={selectedGerencia} onChange={setSelectedGerencia} options={uniqueGerencias} />
+                    <FilterSelect label="C.Custo" value={selectedCC} onChange={setSelectedCC} options={uniqueCCs} />
+                    <FilterSelect label="Conta / Descrição" value={selectedAccount} onChange={setSelectedAccount} options={uniqueAccounts} />
+                    <FilterSelect label="Mês" value={selectedMonth} onChange={setSelectedMonth} options={uniqueMonths} />
+                </div>
+             </div>
+          </div>
+        </div>
+
+        {activeTab === 'dashboard' ? (
+          <>
+            {/* KPI Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-4">
+              <KpiCard title="Total Budget" value={kpiData.budget} icon={<FileText className="w-5 h-5" />} color="blue" />
+              <KpiCard title="Total Realizado" value={kpiData.real} icon={<DollarSign className="w-5 h-5" />} color="emerald" />
+              <KpiCard title="Total Forecast" value={kpiData.forecast} icon={<TrendingUp className="w-5 h-5" />} color="amber" />
+              <KpiCard title="Saldo Atual (Bgt - Real)" value={kpiData.saldo} icon={kpiData.saldo >= 0 ? <ArrowUpRight className="w-5 h-5" /> : <ArrowDownRight className="w-5 h-5" />} color={kpiData.saldo >= 0 ? 'indigo' : 'red'} />
+              <KpiCard title="Fechamento Previsto (Real + Forecast)" value={kpiData.totalPrevisto} icon={<Calculator className="w-5 h-5" />} color={kpiData.saldoPrevisto >= 0 ? 'purple' : 'red'} />
+            </div>
+
+            {/* Tabela Mensal */}
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+                <div className="px-6 py-4 border-b border-gray-100 flex items-center gap-2 bg-slate-50">
+                    <Table className="w-4 h-4 text-slate-500" />
+                    <h3 className="font-semibold text-slate-700">Tabela de Gastos x Orçamentos e Forecast Mensais</h3>
+                </div>
+                <div className="overflow-x-auto">
+                    <table className="w-full text-sm text-left">
+                        <thead className="text-xs text-gray-500 uppercase bg-gray-50 border-b">
+                            <tr>
+                                <th className="px-6 py-3">Mês</th>
+                                <th className="px-6 py-3 text-right text-blue-700">Orçamento (Budget)</th>
+                                <th className="px-6 py-3 text-right text-emerald-700">Gasto (Realizado)</th>
+                                <th className="px-6 py-3 text-right text-amber-700">Previsão (Forecast)</th>
+                                <th className="px-6 py-3 text-right">Saldo (Bgt - Real)</th>
+                                <th className="px-6 py-3 text-center">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                            {monthlyData.map((row, idx) => {
+                                const percentUsed = row.Budget > 0 ? (row.Real / row.Budget) * 100 : 0;
+                                const percentForecast = row.Budget > 0 ? (row.Forecast / row.Budget) * 100 : 0;
+                                
+                                const isProjected = row.Real === 0 && row.Forecast > 0;
+                                const saldoColorClass = row.Saldo >= 0 ? 'text-emerald-600' : 'text-red-600';
+
+                                return (
+                                    <tr key={idx} className="bg-white hover:bg-slate-50 transition-colors">
+                                        <td className="px-6 py-4 font-medium text-slate-900">{row.name}</td>
+                                        <td className="px-6 py-4 text-right font-mono text-slate-600">{formatCurrency(row.Budget)}</td>
+                                        <td className="px-6 py-4 text-right font-mono text-slate-600 font-bold">{formatCurrency(row.Real)}</td>
+                                        <td className="px-6 py-4 text-right font-mono text-slate-500">{formatCurrency(row.Forecast)}</td>
+                                        <td className={`px-6 py-4 text-right font-mono font-bold ${saldoColorClass}`}>
+                                            {formatCurrency(row.Saldo)}
+                                            {isProjected && <span className="text-[9px] text-gray-400 font-normal block">(Prev.)</span>}
+                                        </td>
+                                        <td className="px-6 py-4 text-center">
+                                            {row.Real > 0 ? (
+                                                <span className={`text-[10px] px-2 py-1 rounded-full font-bold ${
+                                                    percentUsed > 100 ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'
+                                                }`}>
+                                                    {percentUsed.toFixed(1)}% Realizado
+                                                </span>
+                                            ) : row.Forecast > 0 ? (
+                                                <span className={`text-[10px] px-2 py-1 rounded-full font-bold ${
+                                                    percentForecast > 100 ? 'bg-orange-100 text-orange-700' : 'bg-blue-100 text-blue-700'
+                                                }`}>
+                                                    {percentForecast.toFixed(1)}% Previsto
+                                                </span>
+                                            ) : (
+                                                <span className="text-gray-400 text-xs">-</span>
+                                            )}
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                            <tr className="bg-slate-100 font-bold border-t border-slate-200">
+                                <td className="px-6 py-4">TOTAL</td>
+                                <td className="px-6 py-4 text-right">{formatCurrency(monthlyData.reduce((a,b) => a + b.Budget, 0))}</td>
+                                <td className="px-6 py-4 text-right">{formatCurrency(monthlyData.reduce((a,b) => a + b.Real, 0))}</td>
+                                <td className="px-6 py-4 text-right">{formatCurrency(monthlyData.reduce((a,b) => a + b.Forecast, 0))}</td>
+                                <td className={`px-6 py-4 text-right ${monthlyData.reduce((a,b) => a + b.Saldo, 0) >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                                    {formatCurrency(monthlyData.reduce((a,b) => a + b.Saldo, 0))}
+                                </td>
+                                <td></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {/* Charts Section */}
+            <div className="grid grid-cols-1 gap-8">
+              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+                <h3 className="text-xl font-semibold text-slate-800 mb-6 flex items-center gap-2">
+                  <Activity className="w-6 h-6 text-gray-500" />
+                  Evolução Mensal Gráfica (Expandido)
+                </h3>
+                <div className="h-[400px]"> 
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={monthlyData} margin={{ top: 20, right: 30, left: 20, bottom: 20 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{fontSize: 12, fill: '#64748b'}} />
+                      <YAxis axisLine={false} tickLine={false} tickFormatter={(val) => `R$${val/1000}k`} tick={{fontSize: 12, fill: '#64748b'}} />
+                      <Tooltip formatter={(val) => formatCurrency(val)} contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }} />
+                      <Legend wrapperStyle={{paddingTop: '20px'}} />
+                      <Bar dataKey="Budget" fill={COLORS.Budget} radius={[4, 4, 0, 0]} maxBarSize={60} />
+                      <Bar dataKey="Real" fill={COLORS.Real} radius={[4, 4, 0, 0]} maxBarSize={60} />
+                      <Bar dataKey="Forecast" fill={COLORS.Forecast} radius={[4, 4, 0, 0]} maxBarSize={60} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+                <h3 className="text-xl font-semibold text-slate-800 mb-6 flex items-center gap-2">
+                  <PieIcon className="w-6 h-6 text-gray-500" />
+                  Comparativo por Grupo P&L (Top 15 - Expandido)
+                </h3>
+                <div className="h-[600px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart layout="vertical" data={groupChartData} margin={{ top: 20, right: 30, left: 60, bottom: 20 }}>
+                      <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} />
+                      <XAxis type="number" hide />
+                      <YAxis dataKey="name" type="category" width={150} tick={{fontSize: 12, fill: '#64748b', fontWeight: 500}} />
+                      <Tooltip formatter={(val) => formatCurrency(val)} />
+                      <Legend wrapperStyle={{paddingTop: '20px'}} />
+                      <Bar dataKey="Budget" fill={COLORS.Budget} radius={[0, 4, 4, 0]} barSize={24} />
+                      <Bar dataKey="Real" fill={COLORS.Real} radius={[0, 4, 4, 0]} barSize={24} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          /* Data Tab View */
+          <div className="flex flex-col gap-8">
+            {/* Tabela de Drill Down */}
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden flex flex-col h-[600px]">
+               <div className="p-4 border-b border-gray-100 flex justify-between items-center bg-gray-50">
+                  <h3 className="font-semibold text-slate-700">Base de Dados Detalhada (Drill Down)</h3>
+                  <span className="text-sm bg-white px-3 py-1 rounded-full border border-gray-200 text-gray-500 shadow-sm">
+                    {filteredData.length} registros
+                  </span>
+               </div>
+               <div className="overflow-auto flex-1">
+                <table className="w-full text-xs text-left text-gray-600 whitespace-nowrap">
+                  <thead className="text-xs text-gray-700 uppercase bg-gray-100 sticky top-0 shadow-sm z-10">
+                    <tr>
+                      <th className="px-4 py-3">Categoria</th>
+                      <th className="px-4 py-3">Fonte</th>
+                      <th className="px-4 py-3">Período</th>
+                      <th className="px-4 py-3">VP</th>
+                      <th className="px-4 py-3">Gerência</th>
+                      <th className="px-4 py-3">Grupo</th>
+                      <th className="px-4 py-3 bg-blue-50 text-blue-800">Subgrupo</th>
+                      <th className="px-4 py-3 bg-blue-50 text-blue-800">Linha P&L</th>
+                      <th className="px-4 py-3">Conta / Descrição</th>
+                      <th className="px-4 py-3 text-right">Valor</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {filteredData.slice(0, 500).map((row, idx) => (
+                      <tr key={idx} className="bg-white hover:bg-blue-50 transition-colors">
+                        <td className="px-4 py-2">
+                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide ${
+                            row.category === 'Realizado' ? 'bg-emerald-100 text-emerald-700' :
+                            row.category === 'Budget' ? 'bg-blue-100 text-blue-700' :
+                            'bg-amber-100 text-amber-700'
+                          }`}>
+                            {row.category}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2 text-gray-400 text-[10px]">{row.source}</td>
+                        <td className="px-4 py-2 font-medium text-gray-900">{row.periodo}</td>
+                        <td className="px-4 py-2">{row.vp}</td>
+                        <td className="px-4 py-2 font-medium text-slate-600">{row.gerencia || '-'}</td>
+                        <td className="px-4 py-2">{row.grupo}</td>
+                        <td className="px-4 py-2 bg-slate-50">{row.subgrupo}</td>
+                        <td className="px-4 py-2 bg-slate-50">{row.linha}</td>
+                        <td className="px-4 py-2 text-gray-500 max-w-[200px] truncate" title={row.conta}>{row.conta || '-'}</td>
+                        <td className={`px-4 py-2 text-right font-mono font-medium ${row.valor < 0 ? 'text-red-600' : 'text-slate-700'}`}>
+                          {formatCurrency(row.valor)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* --- TABELA PIVOT MENSAL POR GRUPO --- */}
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+               <div className="p-4 border-b border-gray-100 flex flex-wrap justify-between items-center bg-indigo-50 gap-4">
+                  <div className="flex items-center gap-2">
+                     <Layers className="w-5 h-5 text-indigo-600" />
+                     <h3 className="font-semibold text-slate-800">Visão Mensal por Grupo (Pivot)</h3>
+                  </div>
+                  
+                  <div className="flex items-center gap-2 bg-white rounded-lg p-1 border border-indigo-100">
+                      {['Realizado', 'Budget', 'Forecast', 'Saldo'].map(m => (
+                          <button
+                            key={m}
+                            onClick={() => setPivotMetric(m)}
+                            className={`px-3 py-1 text-xs font-bold rounded-md transition-all ${
+                                pivotMetric === m 
+                                ? 'bg-indigo-600 text-white shadow-sm' 
+                                : 'text-slate-500 hover:text-indigo-600 hover:bg-indigo-50'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                      ))}
+                  </div>
+               </div>
+               
+               <div className="overflow-x-auto">
+                 <table className="w-full text-xs text-left text-gray-600">
+                    <thead className="text-xs text-indigo-900 uppercase bg-indigo-100 font-bold">
+                       <tr>
+                          <th className="px-4 py-3 sticky left-0 bg-indigo-100 z-20 min-w-[12rem] w-48 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">Grupo P&L</th>
+                          <th className="px-4 py-3 sticky left-48 bg-indigo-100 z-20 min-w-[12rem] w-48 border-r border-indigo-200 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">Subgrupo</th>
+                          {pivotTableDataV2.columns.map(month => (
+                             <th key={month} className="px-4 py-3 text-right min-w-[100px] z-0">{month}</th>
+                          ))}
+                          <th className="px-4 py-3 text-right min-w-[120px] bg-indigo-200 z-0">Total</th>
+                       </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                       {pivotTableDataV2.rows.length === 0 ? (
+                           <tr><td colSpan={pivotTableDataV2.columns.length + 3} className="p-8 text-center text-gray-400">Nenhum dado encontrado para os filtros selecionados.</td></tr>
+                       ) : (
+                           <>
+                             {pivotTableDataV2.rows.map((row, idx) => (
+                                 <tr key={idx} className="bg-white hover:bg-indigo-50 transition-colors group">
+                                    <td className="px-4 py-2 font-medium text-slate-900 sticky left-0 bg-white group-hover:bg-indigo-50 transition-colors border-r border-gray-100 z-20 min-w-[12rem] shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)]">{row.grupo}</td>
+                                    <td className="px-4 py-2 text-slate-500 sticky left-48 bg-white group-hover:bg-indigo-50 transition-colors border-r border-gray-100 z-20 min-w-[12rem] shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)]">{row.subgrupo}</td>
+                                    {pivotTableDataV2.columns.map(month => (
+                                        <td key={month} className={`px-4 py-2 text-right font-mono z-0 ${getPivotColor(row.months[month])}`}>
+                                            {row.months[month] !== 0 ? formatCurrency(row.months[month]) : '-'}
+                                        </td>
+                                    ))}
+                                    <td className={`px-4 py-2 text-right font-mono font-bold bg-gray-50 z-0 ${getPivotColor(row.total)}`}>
+                                        {formatCurrency(row.total)}
+                                    </td>
+                                 </tr>
+                             ))}
+                             <tr className="bg-indigo-100 border-t-2 border-indigo-200 font-bold text-indigo-900">
+                                <td className="px-4 py-3 sticky left-0 bg-indigo-100 z-20 min-w-[12rem] shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">TOTAL GERAL</td>
+                                <td className="px-4 py-3 sticky left-48 bg-indigo-100 z-20 min-w-[12rem] border-r border-indigo-200 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]"></td>
+                                {pivotTableDataV2.columns.map(month => (
+                                    <td key={month} className={`px-4 py-3 text-right font-mono z-0 ${getPivotColor(pivotTableDataV2.totals[month])}`}>
+                                        {formatCurrency(pivotTableDataV2.totals[month])}
+                                    </td>
+                                ))}
+                                <td className={`px-4 py-3 text-right font-mono bg-indigo-200 z-0 ${getPivotColor(pivotTableDataV2.grandTotal)}`}>
+                                    {formatCurrency(pivotTableDataV2.grandTotal)}
+                                </td>
+                             </tr>
+                           </>
+                       )}
+                    </tbody>
+                 </table>
+               </div>
+            </div>
+
+            {/* --- NOVA TABELA PIVOT MENSAL POR CONTA --- */}
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden mt-8">
+               <div className="p-4 border-b border-gray-100 flex flex-wrap justify-between items-center bg-teal-50 gap-4">
+                  <div className="flex items-center gap-2">
+                     <FileSpreadsheet className="w-5 h-5 text-teal-600" />
+                     <h3 className="font-semibold text-slate-800">Visão Detalhada por Conta (Pivot)</h3>
+                  </div>
+                  
+                  <div className="flex items-center gap-2 bg-white rounded-lg p-1 border border-teal-100">
+                      {['Realizado', 'Budget', 'Forecast', 'Saldo'].map(m => (
+                          <button
+                            key={m}
+                            onClick={() => setPivotMetric(m)}
+                            className={`px-3 py-1 text-xs font-bold rounded-md transition-all ${
+                                pivotMetric === m 
+                                ? 'bg-teal-600 text-white shadow-sm' 
+                                : 'text-slate-500 hover:text-teal-600 hover:bg-teal-50'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                      ))}
+                  </div>
+               </div>
+               
+               <div className="overflow-x-auto">
+                 <table className="w-full text-xs text-left text-gray-600">
+                    <thead className="text-xs text-teal-900 uppercase bg-teal-100 font-bold">
+                       <tr>
+                          {/* Coluna fixa para Conta */}
+                          <th className="px-4 py-3 sticky left-0 bg-teal-100 z-20 min-w-[20rem] w-80 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] border-r border-teal-200">Conta / Descrição</th>
+                          {accountPivotData.columns.map(month => (
+                             <th key={month} className="px-4 py-3 text-right min-w-[100px] z-0">{month}</th>
+                          ))}
+                          <th className="px-4 py-3 text-right min-w-[120px] bg-teal-200 z-0">Total</th>
+                       </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                       {accountPivotData.rows.length === 0 ? (
+                           <tr><td colSpan={accountPivotData.columns.length + 2} className="p-8 text-center text-gray-400">Nenhum dado encontrado para os filtros selecionados.</td></tr>
+                       ) : (
+                           <>
+                             {accountPivotData.rows.map((row, idx) => (
+                                 <tr key={idx} className="bg-white hover:bg-teal-50 transition-colors group">
+                                    <td className="px-4 py-2 font-medium text-slate-900 sticky left-0 bg-white group-hover:bg-teal-50 transition-colors border-r border-gray-100 z-20 min-w-[20rem] shadow-[2px_0_5px_-2px_rgba(0,0,0,0.05)] truncate" title={row.conta}>{row.conta}</td>
+                                    {accountPivotData.columns.map(month => (
+                                        <td key={month} className={`px-4 py-2 text-right font-mono z-0 ${getPivotColor(row.months[month])}`}>
+                                            {row.months[month] !== 0 ? formatCurrency(row.months[month]) : '-'}
+                                        </td>
+                                    ))}
+                                    <td className={`px-4 py-2 text-right font-mono font-bold bg-gray-50 z-0 ${getPivotColor(row.total)}`}>
+                                        {formatCurrency(row.total)}
+                                    </td>
+                                 </tr>
+                             ))}
+                             <tr className="bg-teal-100 border-t-2 border-teal-200 font-bold text-teal-900">
+                                <td className="px-4 py-3 sticky left-0 bg-teal-100 z-20 min-w-[20rem] border-r border-teal-200 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">TOTAL GERAL</td>
+                                {accountPivotData.columns.map(month => (
+                                    <td key={month} className={`px-4 py-3 text-right font-mono z-0 ${getPivotColor(accountPivotData.totals[month])}`}>
+                                        {formatCurrency(accountPivotData.totals[month])}
+                                    </td>
+                                ))}
+                                <td className={`px-4 py-3 text-right font-mono bg-teal-200 z-0 ${getPivotColor(accountPivotData.grandTotal)}`}>
+                                    {formatCurrency(accountPivotData.grandTotal)}
+                                </td>
+                             </tr>
+                           </>
+                       )}
+                    </tbody>
+                 </table>
+               </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+
+// --- Subcomponentes ---
+
+function KpiCard({ title, value, icon, color, isCurrency = true }) {
+  const colorClasses = {
+    blue: 'bg-blue-50 text-blue-600 border-blue-100',
+    emerald: 'bg-emerald-50 text-emerald-600 border-emerald-100',
+    amber: 'bg-amber-50 text-amber-600 border-amber-100',
+    indigo: 'bg-indigo-50 text-indigo-600 border-indigo-100',
+    red: 'bg-red-50 text-red-600 border-red-100',
+    purple: 'bg-purple-50 text-purple-600 border-purple-100', 
+  };
+
+  const activeColor = colorClasses[color] || colorClasses.blue;
+
+  return (
+    <div className="bg-white rounded-xl p-5 border border-gray-200 shadow-sm flex flex-col justify-between hover:shadow-md transition-shadow">
+      <div className="flex justify-between items-start mb-4">
+        <h4 className="text-xs font-bold text-gray-400 uppercase">{title}</h4>
+        <div className={`p-2 rounded-lg ${activeColor}`}>
+          {icon}
+        </div>
+      </div>
+      <div>
+        <span className={`text-2xl font-bold ${color === 'red' ? 'text-red-600' : 'text-slate-800'}`}>
+          {isCurrency ? formatCurrency(value) : value}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function FilterSelect({ label, value, onChange, options }) {
+  return (
+    <div className="flex flex-col gap-1 w-full">
+      <label className="text-[10px] font-bold text-gray-400 ml-1 uppercase tracking-wider">{label}</label>
+      <div className="relative">
+        <select 
+          value={value} 
+          onChange={(e) => onChange(e.target.value)}
+          className="w-full bg-gray-50 border border-gray-200 text-gray-800 text-xs rounded-lg focus:ring-blue-500 focus:border-blue-500 block p-2 appearance-none truncate pr-6"
+        >
+          {options.map((opt, idx) => (
+            <option key={idx} value={opt}>{opt}</option>
+          ))}
+        </select>
+        <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-gray-400">
+          <svg className="fill-current h-3 w-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M9.293 12.95l.707.707L15.657 8l-1.414-1.414L10 10.828 5.757 6.586 4.343 8z"/></svg>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function UploadButton({ label, color, onChange, icon }) {
+  const colors = {
+    emerald: 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200',
+    blue: 'bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200',
+    amber: 'bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200',
+    slate: 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200',
+    purple: 'bg-purple-50 hover:bg-purple-100 text-purple-700 border-purple-200',
+  };
+  
+  return (
+    <label className={`cursor-pointer border px-2 py-2 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition-colors text-center shadow-sm w-full ${colors[color] || colors.blue}`}>
+      {icon} 
+      <span>{label}</span>
+      <input type="file" className="hidden" accept=".csv" onChange={(e) => {
+          onChange(e);
+          e.target.value = ''; // Reset input to allow re-uploading same file
+      }} />
+    </label>
+  );
+}
